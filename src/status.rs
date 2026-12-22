@@ -352,6 +352,38 @@ fn big_file_threshold() -> u64 {
     BIG_FILE_THRESHOLD
 }
 
+/// Whether a file that's new in the index could make gix's rename tracking load a blob over the
+/// big-file threshold. It has no size limit of its own when it compares contents, and running
+/// into the guard's heap cap would blank the prompt.
+///
+/// Contents are only compared if the smaller file is at least half the size of the bigger one,
+/// so it's enough to look for additions over half the threshold. The size in the index picks the
+/// candidates: it's 0 if git doesn't trust the entry's stat info, and wraps at 4 GiB.
+fn stages_big_addition(repo: &gix::Repository) -> bool {
+    let limit = big_file_threshold() / 2;
+    let Ok(index) = repo.index_or_empty() else {
+        return false;
+    };
+    let mut candidates = index
+        .entries()
+        .iter()
+        .filter(|e| u64::from(e.stat.size) > limit || (e.stat.size == 0 && !e.id.is_empty_blob()))
+        .filter(|e| e.mode != gix::index::entry::Mode::COMMIT)
+        .peekable();
+    if candidates.peek().is_none() {
+        return false;
+    }
+    // Without a HEAD tree nothing is deleted, so there's nothing to compare with.
+    let Ok(head) = repo.head_tree() else {
+        return false;
+    };
+    candidates.any(|e| {
+        repo.find_header(e.id).is_ok_and(|h| h.size() > limit)
+            && gix::path::from_byte_slice(e.path(&index))
+                .is_ok_and(|path| matches!(head.lookup_entry_by_path(path), Ok(None)))
+    })
+}
+
 /// A worktree file as a blob candidate. `data` is `None` for files over the big-file threshold,
 /// which are only hashed.
 struct WorktreeBlob {
@@ -524,6 +556,16 @@ fn collect_at(
     strip_filter_drivers(&mut repo);
 
     let rewrites = status_rewrites(&repo);
+    let mut staged_rewrites = rewrites;
+    if let Some(r) = &mut staged_rewrites
+        && stages_big_addition(&repo)
+    {
+        // Pair only identical files, which needs no file contents.
+        r.percentage = None;
+        if let Some(copies) = &mut r.copies {
+            copies.percentage = None;
+        }
+    }
     let iter = repo
         .status(gix::progress::Discard)
         .ok()?
@@ -533,7 +575,7 @@ fn collect_at(
         // `git status` only pairs renames between HEAD and the index...
         .index_worktree_rewrites(None)
         // ...using `status.renames`/`status.renameLimit` with `diff.*` fallbacks.
-        .tree_index_track_renames(match rewrites {
+        .tree_index_track_renames(match staged_rewrites {
             Some(r) => gix::status::tree_index::TrackRenames::Given(r),
             None => gix::status::tree_index::TrackRenames::Disabled,
         })

@@ -92,6 +92,10 @@ Besides main-branch detection, these differences are intended:
   intent-to-add file with a similar deleted file and shows neither. Over 512 MiB (git's default
   `core.bigFileThreshold`), comparing contents would need both versions in memory, so radar only
   pairs exact copies and otherwise counts the deletion.
+* **Staged renames need identical files once a new file over 256 MiB is staged.** git also pairs
+  files that are only similar. gitoxide would load them to compare, whatever their size, and could
+  hit radar's memory cap. While such a file is staged, every rename with edits shows as an
+  addition and a deletion.
 
 ## Limitations
 
