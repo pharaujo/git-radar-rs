@@ -6,7 +6,7 @@ description = "A fast, git-radar compatible prompt segment for bash"
 license = "MIT"
 
 [dependencies]
-gix = { version = "=0.90.0", default-features = false, features = ["status", "revision", "sha1", "max-performance"] }
+gix = { version = "=0.91.0", default-features = false, features = ["status", "revision", "sha1", "max-performance"] }
 
 [dev-dependencies]
 tempfile = "3"

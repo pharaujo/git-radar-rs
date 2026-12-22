@@ -729,6 +729,79 @@ fn intent_to_add_big_files_pair_only_when_identical() {
     assert_eq!(show(&fx.radar_with(&big, "w")), show(&unpaired));
 }
 
+/// With a big file newly staged, staged renames pair only if identical. git also pairs similar
+/// content, but gix would load both versions whatever their size.
+#[cfg(debug_assertions)]
+#[test]
+fn staged_big_files_pair_only_when_identical() {
+    require_oracle!();
+    let fx = Fx::new();
+    fx.with_remote("master");
+    let with_threshold = |n: usize| {
+        let n = n.to_string();
+        fx.env.clone().set("RADAR_TEST_BIG_FILE_THRESHOLD", &n)
+    };
+    let old = lines(20, "big");
+    fx.commit("w", "old.txt", &old, "old");
+    // identical: paired, like git
+    fx.git("w", &["mv", "old.txt", "new.txt"]);
+    let renamed = fx.same("w");
+    assert_eq!(
+        show(&fx.radar_with(&with_threshold(64), "w")),
+        show(&renamed)
+    );
+    // similar: git pairs them, radar shows the addition and the deletion
+    let mut similar = lines(14, "big");
+    similar.push_str(&lines(6, "different"));
+    fx.write("w/new.txt", &similar);
+    fx.git("w", &["add", "new.txt"]);
+    let git = fx.same("w");
+    let no_renames = global_config(&fx, "[status]\n\trenames = false\n");
+    let unpaired = fx.oracle_with(&no_renames, "w");
+    assert_ne!(show(&unpaired), show(&git));
+    let half = similar.len() * 2;
+    assert_eq!(
+        show(&fx.radar_with(&with_threshold(half - 1), "w")),
+        show(&unpaired)
+    );
+    // at the limit, and with only a big file that isn't new: paired
+    assert_eq!(show(&fx.radar_with(&with_threshold(half), "w")), show(&git));
+    fx.git("w", &["reset", "-q", "--hard"]);
+    fx.commit("w", "huge.txt", &lines(400, "huge"), "huge");
+    fx.git("w", &["mv", "old.txt", "new.txt"]);
+    fx.write("w/new.txt", &similar);
+    fx.write("w/huge.txt", &lines(401, "huge"));
+    fx.git("w", &["add", "-A"]);
+    let git = fx.same("w");
+    assert_eq!(show(&fx.radar_with(&with_threshold(half), "w")), show(&git));
+}
+
+/// A staged rename with an edit must not blank the prompt when the file is close to the heap cap.
+#[test]
+#[ignore = "writes 1.2 GiB of (sparse) files"]
+fn staged_rename_of_huge_edited_file() {
+    require_oracle!();
+    let fx = Fx::new();
+    fx.with_remote("master");
+    let sparse = |rel: &str, tail: &[u8]| {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(fx.p(rel)).unwrap();
+        f.set_len(600 << 20).unwrap();
+        f.seek(SeekFrom::End(-(tail.len() as i64))).unwrap();
+        f.write_all(tail).unwrap();
+    };
+    sparse("w/old.bin", b"end\n");
+    fx.git("w", &["add", "old.bin"]);
+    fx.git("w", &["commit", "-q", "-m", "big"]);
+    std::fs::remove_file(fx.p("w/old.bin")).unwrap();
+    sparse("w/new.bin", b"END\n");
+    fx.git("w", &["add", "-A"]);
+    let g = radar_guarded(&fx, &fx.env, "w", HANG_LIMIT, 1024);
+    assert!(g.out.status.success() && g.out.stderr.is_empty());
+    let no_renames = global_config(&fx, "[status]\n\trenames = false\n");
+    assert_eq!(show(&g.out.stdout), show(&fx.oracle_with(&no_renames, "w")));
+}
+
 /// Intent-to-add files bigger than the heap cap must not blank the prompt.
 #[test]
 #[ignore = "writes 2.2 GiB of (sparse) files"]

@@ -10,6 +10,9 @@ use crate::{graph, mainbranch, status};
 
 /// Open options that never run the `git` binary, with explicit installation/system config
 /// paths, and that refuse repositories without full trust (git's "dubious ownership").
+///
+/// `opts` are gix's defaults for the trust level it determined. Never call `with_enforced_trust`
+/// here: it skips the ownership and `safe.directory` checks.
 fn configure(mut opts: gix::open::Options, cfg: &InstallCfg) -> gix::open::Options {
     opts.permissions.config.git_binary = cfg.installation.is_some();
     opts.permissions.attributes.git_binary = false;
@@ -50,26 +53,12 @@ impl Opener {
         Opener { cfg: install_cfg() }
     }
 
-    fn mapping(&self) -> gix::sec::trust::Mapping<gix::open::Options> {
-        use gix::sec::trust::DefaultForLevel;
-        gix::sec::trust::Mapping {
-            full: configure(
-                gix::open::Options::default_for_level(gix::sec::Trust::Full),
-                &self.cfg,
-            ),
-            reduced: configure(
-                gix::open::Options::default_for_level(gix::sec::Trust::Reduced),
-                &self.cfg,
-            ),
-        }
-    }
-
     /// Discover the repository containing `cwd`, honoring `GIT_DIR` and friends.
     pub fn discover(&self, cwd: &Path) -> Option<gix::Repository> {
         let repo = gix::ThreadSafeRepository::discover_with_environment_overrides_opts(
             cwd,
             Default::default(),
-            self.mapping(),
+            |opts, _trust| configure(opts, &self.cfg),
         )
         .ok()?
         .to_thread_local();
@@ -85,7 +74,7 @@ impl Opener {
                 ceiling_dirs: dir.parent().map(|p| vec![p.to_owned()]).unwrap_or_default(),
                 ..Default::default()
             },
-            self.mapping(),
+            |opts, _trust| configure(opts, &self.cfg),
         )
         .ok()?
         .to_thread_local();
@@ -225,7 +214,6 @@ mod tests {
 
     #[test]
     fn untrusted_repositories_are_refused() {
-        use gix::sec::trust::DefaultForLevel;
         let cfg = crate::installcfg::InstallCfg::default();
         let mut opts = super::configure(
             gix::open::Options::default_for_level(gix::sec::Trust::Reduced),
@@ -238,7 +226,9 @@ mod tests {
         // `bail_if_untrusted` has no getter. Opening a reduced-trust repo with these options must fail.
         let tmp = tempfile::tempdir().unwrap();
         let repo = gix::init(tmp.path()).unwrap();
-        let res = opts.with(gix::sec::Trust::Reduced).open(repo.git_dir());
+        let res = opts
+            .with_trust(gix::sec::Trust::Reduced)
+            .open(repo.git_dir());
         assert!(res.is_err(), "reduced trust must not open");
     }
 }
