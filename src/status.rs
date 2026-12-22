@@ -284,7 +284,7 @@ fn submodule_is_modified(
 /// `diff.renames` (default on, `copies`/`copy` enables copy detection), and
 /// `status.renameLimit` falling back to `diff.renameLimit`.
 ///
-/// gix's own `AsConfigured` skips `diff.renameLimit` unless `diff.renames` is also set.
+/// Resolved here rather than with gix's `AsConfigured` because intent-to-add pairing needs it too.
 pub fn status_rewrites(repo: &gix::Repository) -> Option<gix::diff::Rewrites> {
     let config = repo.config_snapshot();
     // None: unset. Some(None): disabled. Some(Some(copies)): enabled.
@@ -324,20 +324,14 @@ struct Candidate {
 }
 
 impl gix::diff::rewrites::tracker::Change for Candidate {
-    fn id(&self) -> &gix::oid {
-        &self.id
-    }
-    fn relation(&self) -> Option<gix::diff::tree::visit::Relation> {
-        None
+    fn id(&self) -> Option<&gix::oid> {
+        Some(&self.id)
     }
     fn kind(&self) -> gix::diff::rewrites::tracker::ChangeKind {
         self.kind
     }
     fn entry_mode(&self) -> gix::object::tree::EntryMode {
         self.mode
-    }
-    fn id_and_entry_mode(&self) -> (&gix::oid, gix::object::tree::EntryMode) {
-        (&self.id, self.mode)
     }
 }
 
@@ -503,6 +497,7 @@ fn pair_intent_to_add_with_deleted(
         &mut cache,
         &repo.objects,
         |_| Ok::<_, std::convert::Infallible>(()),
+        Default::default(),
     );
     if res.is_err() {
         pairs.truncate(big_pairs);
@@ -560,8 +555,8 @@ fn collect_at(
                     ..
                 } = &change
                 {
-                    // gix marks a modified copy source as consumed and never reports it, but
-                    // git still lists the source as modified (`M`).
+                    // git still lists a modified copy source as modified (`M`). gix before 0.91
+                    // didn't report it, so make sure it's there.
                     copy_sources.push(source_location.as_ref().to_owned());
                 }
                 let (path, x) = tree_index_letter(&change);
